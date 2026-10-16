@@ -6,7 +6,7 @@ Reference R implementation accompanying:
 
 > Nguyen, N.K.H., Dairaku, K., & Xu, W.R. (2026). *Multivariate bias correction of downscaled CMIP6 moist heatwave projections: the Climate Imprint–Markov-Chain-Aware Bias Correction (CI-MABC).* Manuscript.
 
-Sample data (ACCESS-CM2, historical + SSP585, over 102–110°E, 8–16°N) are archived on Zenodo: [10.5281/zenodo.23408224](https://doi.org/10.5281/zenodo.23408224).
+Sample data (ACCESS-CM2, historical + SSP585, over 102–110°E, 8–16°N) are archived on Figshare: [10.6084/m9.figshare.34594296](https://doi.org/10.6084/m9.figshare.34594296).
 
 ---
 
@@ -31,7 +31,7 @@ It does **not** alter the sequence of states. No transition matrix is estimated 
 | `mabc.R` | Full reference implementation. One script, A→Z, no external modules. |
 | `README.md` | This file. |
 
-Sample NetCDF inputs are **not** stored in this repository (they are ~800 MB). Download them from the Zenodo record above.
+Sample NetCDF inputs are **not** stored in this repository (they are ~1.6 GB). Download them from the Figshare record above.
 
 ---
 
@@ -76,7 +76,7 @@ Set `MODE` at the top of `mabc.R`:
 
 ## Quick start
 
-1. Download sample data from [Zenodo](https://doi.org/10.5281/zenodo.23408224) (`obs_hurs_tasmax.nc`, `ci_tasmax_histssp585_ACCESS-CM2.nc`, `ci_hurs_histssp585_ACCESS-CM2.nc`, and optionally `gcm_tasmax_histssp585_ACCESS-CM2.nc`, `gcm_hurs_histssp585_ACCESS-CM2.nc`).
+1. Download sample data from [Figshare](https://doi.org/10.6084/m9.figshare.34594296) (`obs_hurs_tasmax.nc`, `ci_tasmax_histssp585_ACCESS-CM2.nc`, `ci_hurs_histssp585_ACCESS-CM2.nc`, and optionally `gcm_tasmax_histssp585_ACCESS-CM2.nc`, `gcm_hurs_histssp585_ACCESS-CM2.nc`).
 2. Open `mabc.R` and edit the file paths in the `USER SETTINGS` block (`OBS_FILE`, `MOD_TAS_FILE`, `MOD_HURS_FILE`, optional `GCM_*_FILE`, and `OUT_DIR`).
 3. Keep the defaults (`MODE = "cal_val"`, `METHOD = "MABC"`) for the validation workflow, then run the whole script.
 4. Switch to `MODE = "full"` and `WRITE_NC = TRUE` to produce the bias-corrected NetCDF files for 2015–2100.
@@ -133,20 +133,20 @@ Group / state diagnostics are printed per cell (demo) and aggregated over the wh
 
 ## Citation
 
-If you use this code, please cite the manuscript and the Zenodo record:
+If you use this code, please cite the manuscript and the Figshare record:
 
 ```bibtex
 @dataset{nguyen2026cimabc_code,
   author       = {Nguyen, Ngoc Kim Hong and Dairaku, Koji and Xu, Weixuan},
-  title        = {Code for ``Multivariate bias correction of downscaled
-                  CMIP6 moist heatwave projections: the Climate
+  title        = {Code and sample data for ``Multivariate bias correction of
+                  downscaled CMIP6 moist heatwave projections: the Climate
                   Imprint--Markov-Chain-Aware Bias Correction (CI-MABC)''},
   month        = oct,
   year         = 2026,
-  publisher    = {Zenodo},
+  publisher    = {Figshare},
   version      = {v1},
-  doi          = {10.5281/zenodo.23408224},
-  url          = {https://doi.org/10.5281/zenodo.23408224}
+  doi          = {10.6084/m9.figshare.34594296},
+  url          = {https://doi.org/10.6084/m9.figshare.34594296}
 }
 ```
 
@@ -154,7 +154,7 @@ If you use this code, please cite the manuscript and the Zenodo record:
 
 ## License
 
-Code and sample data are released under **CC BY 4.0** (see Zenodo record).
+Code and sample data are released under **CC BY 4.0** (see Figshare record).
 
 ---
 
