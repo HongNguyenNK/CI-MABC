@@ -37,9 +37,10 @@ Input NetCDF files are not stored in this repository. Download them from the [Ze
 
 - `terra`, `parallel` (base R)
 - Benchmarks only: `MBC`, `FNN` (R2D2, MBCn), `SBCK` (MRec)
+- Land mask only (`MASK_LAND = TRUE`): `rnaturalearth`, `rnaturalearthdata`
 
 ```r
-install.packages(c("terra", "MBC", "FNN", "SBCK"))
+install.packages(c("terra", "MBC", "FNN", "SBCK", "rnaturalearth", "rnaturalearthdata"))
 ```
 
 All input series are read into memory, so RAM grows with grid size × number of days. Cells are sent to the workers in chunks of `CHUNK_SIZE`; `N_CORES` defaults to `min(8, detectCores() - 2)`.
@@ -54,7 +55,7 @@ Daily NetCDF files, set in the `USER SETTINGS` block:
 |---|---|
 | `OBS_FILE` | Observations with variables `tasmax` and `hurs`. |
 | `MOD_TAS_FILE`, `MOD_HURS_FILE` | Model after Climate Imprint (CI) downscaling, same grid as OBS. |
-| `GCM_TAS_FILE`, `GCM_HURS_FILE` | Optional, plots only (`cal_val`). Raw GCM on its native grid, not resampled. Skipped if the files do not exist. |
+| `GCM_TAS_FILE`, `GCM_HURS_FILE` | Optional, plots only (`cal_val`). Raw GCM on its native grid, cropped to the OBS extent, not resampled. Skipped if the files do not exist. |
 
 Sample files on Zenodo: `obs_hurs_tasmax.nc`, `ci_tasmax_histssp585_ACCESS-CM2.nc`, `ci_hurs_histssp585_ACCESS-CM2.nc`, `gcm_tasmax_histssp585_ACCESS-CM2.nc`, `gcm_hurs_histssp585_ACCESS-CM2.nc`.
 
@@ -96,6 +97,9 @@ Set `RUN_SINGLE_CELL_DEMO = TRUE` to run one cell only and print its diagnostics
 | `FALLBACK` | `"raw"` | Group below `N_min` in APP: `"raw"` keeps the CI value, `"pooled"` uses the pooled-QDM value. In CAL such groups always keep the CI value. |
 | `N_BINS_MAX` | `5` | Max `tasmax` bins for the conditional `hurs` mapping. |
 | `FIX_REF` | `TRUE` | QDM reference = uncorrected model CAL, grouped by the states of the corrected CAL. |
+| `MASK_LAND` | `TRUE` | Maps show land cells only (Natural Earth 1:50m, land fraction ≥ `LAND_FRAC` = 0.5). The correction and the output cover all cells. |
+| `PRINT_DIAG` | `FALSE` | Print grid-wide diagnostics; they are always kept in `diag_all`. |
+| `PLOT_WINDOW` | `FALSE` | `FALSE` = plots go to the current device (e.g. RStudio Plots pane); `TRUE` = one new window per figure. |
 
 Code-to-paper map:
 
@@ -118,7 +122,7 @@ Code-to-paper map:
 - Cells where the correction fails (e.g. a constant series) are set to `NA`.
 - Cells with missing values in the inputs are skipped and keep the input values.
 
-For `METHOD = "MABC"`, group and state diagnostics aggregated over the grid are printed to the console.
+For `METHOD = "MABC"`, group and state diagnostics aggregated over the grid are stored in `diag_all`.
 
 ---
 
@@ -137,6 +141,10 @@ For `METHOD = "MABC"`, group and state diagnostics aggregated over the grid are 
   url       = {https://doi.org/10.5281/zenodo.23408224}
 }
 ```
+
+## Note
+
+This is research code written by the author, not a professionally developed software package.
 
 ## License
 
