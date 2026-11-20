@@ -4,160 +4,144 @@
 
 Reference R implementation accompanying:
 
-> Nguyen, N.K.H., Dairaku, K., & Xu, W.R. (2026). *Multivariate bias correction of downscaled CMIP6 moist heatwave projections: the Climate Imprint–Markov-Chain-Aware Bias Correction (CI-MABC).* Manuscript.
+> Nguyen, N.K.H., Dairaku, K., & Xu, W.R. (2026). *Multivariate bias correction of downscaled CMIP6 moist heatwave projections: the Climate Imprint–Markov-Chain-Aware Bias Correction (CI-MABC).* Manuscript, *Weather and Climate Extremes*.
 
-Sample data (ACCESS-CM2, historical + SSP585, over 102–110°E, 8–16°N) are archived on Figshare: [10.6084/m9.figshare.34594296](https://doi.org/10.6084/m9.figshare.34594296).
-
----
-
-## What CI-MABC does
-
-CI-MABC bias-corrects a **pair of daily variables** — `tasmax` (daily maximum temperature, °C) and `hurs` (daily mean relative humidity, %) — of one downscaled climate model against one gridded observational reference, independently at every grid cell.
-
-The correction is **conditioned on the transition between thermodynamic states**: each day is labelled by the state of the previous day and the state of the current day, and a bivariate quantile mapping is estimated and applied separately within each `(season × previous state × current state)` group. This preserves the day-to-day persistence of **moist heatwaves** (compound hot-humid extremes), which pooled univariate or marginal multivariate bias-correction methods tend to destroy.
-
-Three multivariate benchmarks used in the paper (**R2D2**, **MBCn**, **MRec**) are included in the same script and run under exactly the same stratification, so the comparison in the paper can be reproduced with a single code path.
-
-### What CI-MABC does *not* do
-
-It does **not** alter the sequence of states. No transition matrix is estimated to change the modelled sequence, and no state is simulated stochastically — the ordered state pair only decides *which days are corrected together*. The raw GCM is **never** fed into the correction and is **never** remapped.
+Code and sample data (ACCESS-CM2, historical + SSP585, 102–110°E, 8–16°N) are archived on Zenodo: [10.5281/zenodo.23408224](https://doi.org/10.5281/zenodo.23408224).
 
 ---
 
-## Repository contents
+## What it does
+
+CI-MABC bias-corrects daily `tasmax` (°C) and `hurs` (%) of one downscaled model against one gridded observational dataset, independently at every grid cell.
+
+Each day is labelled with a thermodynamic state (non-HW / Moist HW / non-moist HW). The correction is estimated and applied separately within each `(season × previous-day state × current-day state)` group. Inside a group, `tasmax` is mapped by quantile mapping and `hurs` is mapped conditionally within `tasmax` bins.
+
+It does **not** change the sequence of states: no transition matrix is fitted and nothing is simulated. The state pair only decides which days are corrected together. The raw GCM is never used in the correction.
+
+The script also contains three benchmarks (**R2D2**, **MBCn**, **MRec**). They use the same CAL/APP split and are applied per season block (MJJASO / NDJFMA), without state-pair grouping.
+
+---
+
+## Files
 
 | File | Purpose |
 |---|---|
-| `mabc.R` | Full reference implementation. One script, A→Z, no external modules. |
+| `mabc.R` | Full implementation, one script. |
 | `README.md` | This file. |
 
-Sample NetCDF inputs are **not** stored in this repository (they are ~1.6 GB). Download them from the Figshare record above.
+Input NetCDF files are not stored in this repository. Download them from the [Zenodo record](https://doi.org/10.5281/zenodo.23408224).
 
 ---
 
 ## Requirements
 
-- Required packages: `terra`, `parallel` (base)
-- Optional (only needed for the benchmark methods): `MBC`, `FNN`, `SBCK`
+- `terra`, `parallel` (base R)
+- Benchmarks only: `MBC`, `FNN` (R2D2, MBCn), `SBCK` (MRec)
 
 ```r
 install.packages(c("terra", "MBC", "FNN", "SBCK"))
 ```
 
-- **Memory**: the grid is processed in chunks of `CHUNK_SIZE` cells, so peak memory is set by the length of the daily series, not by the size of the grid. The provided sample runs comfortably in < 16 GB RAM.
-- **Cores**: parallelised via `parallel::makeCluster`. Default `N_CORES = min(8, detectCores() - 2)`.
+All input series are read into memory, so RAM grows with grid size × number of days. Cells are sent to the workers in chunks of `CHUNK_SIZE`; `N_CORES` defaults to `min(8, detectCores() - 2)`.
 
 ---
 
 ## Inputs
 
-All inputs are NetCDF files on a **daily time axis**.
+Daily NetCDF files, set in the `USER SETTINGS` block:
 
-| Variable | File (USER SETTINGS) | Notes |
-|---|---|---|
-| Observations | `OBS_FILE` | Must contain `tasmax` (°C) and `hurs` (%). |
-| Model `tasmax` after Climate Imprint downscaling | `MOD_TAS_FILE` | Same grid as OBS. CI prior of the paper. |
-| Model `hurs` after Climate Imprint downscaling | `MOD_HURS_FILE` | Same grid as OBS. |
-| Raw GCM `tasmax` (plot-only, optional) | `GCM_TAS_FILE` | Native coarse grid, never resampled. |
-| Raw GCM `hurs` (plot-only, optional) | `GCM_HURS_FILE` | Native coarse grid, never resampled. |
+| Setting | Content |
+|---|---|
+| `OBS_FILE` | Observations with variables `tasmax` and `hurs`. |
+| `MOD_TAS_FILE`, `MOD_HURS_FILE` | Model after Climate Imprint (CI) downscaling, same grid as OBS. |
+| `GCM_TAS_FILE`, `GCM_HURS_FILE` | Optional, plots only (`cal_val`). Raw GCM on its native grid, not resampled. Skipped if the files do not exist. |
 
-The Climate Imprint (CI) downscaling itself is **not** part of this repository. It is implemented in the [`ClimDown`](https://cran.r-project.org/package=ClimDown) R package (`ci.netcdf.wrapper`), after Hunter & Meentemeyer (2005).
+Sample files on Zenodo: `obs_hurs_tasmax.nc`, `ci_tasmax_histssp585_ACCESS-CM2.nc`, `ci_hurs_histssp585_ACCESS-CM2.nc`, `gcm_tasmax_histssp585_ACCESS-CM2.nc`, `gcm_hurs_histssp585_ACCESS-CM2.nc`.
+
+The CI downscaling itself is not included; it is available in the [`ClimDown`](https://cran.r-project.org/package=ClimDown) R package (Hunter & Meentemeyer, 2005).
 
 ---
 
-## Two run modes
+## Run modes
 
-Set `MODE` at the top of `mabc.R`:
+| `MODE` | Calibration | Application | Result |
+|---|---|---|---|
+| `"cal_val"` | 1981–1998 | 1999–2014 (validation) | Kept in memory (`out_t`, `out_h`); evaluation plots (maps, PDFs, Q-Q, cor(tasmax, hurs)) of GCM / OBS / CI / CI-MABC. Nothing is written. |
+| `"full"` | 1981–2014 | 2015–2100 | NetCDF written if `WRITE_NC = TRUE`. No plots. |
 
-- **`MODE = "cal_val"`** — split-sample validation. CAL = 1981–1998 estimates the correction; APP = 1999–2014 serves as the independent VAL period for which OBS exist. The grid is run in memory, nothing is written to disk, and the evaluation plot block at the end compares **GCM** (raw, native coarse grid, drawn as-is), **OBS**, **CI** (input) and **CI-MABC** (output).
-- **`MODE = "full"`** — production run. CAL = 1981–2014 estimates the correction and APP = 2015–2100 is corrected for projections. OBS do not exist in APP; the plot block is skipped. NetCDF files are written if `WRITE_NC = TRUE`.
+Set `RUN_SINGLE_CELL_DEMO = TRUE` to run one cell only and print its diagnostics.
 
 ---
 
 ## Quick start
 
-1. Download sample data from [Figshare](https://doi.org/10.6084/m9.figshare.34594296) (`obs_hurs_tasmax.nc`, `ci_tasmax_histssp585_ACCESS-CM2.nc`, `ci_hurs_histssp585_ACCESS-CM2.nc`, and optionally `gcm_tasmax_histssp585_ACCESS-CM2.nc`, `gcm_hurs_histssp585_ACCESS-CM2.nc`).
-2. Open `mabc.R` and edit the file paths in the `USER SETTINGS` block (`OBS_FILE`, `MOD_TAS_FILE`, `MOD_HURS_FILE`, optional `GCM_*_FILE`, and `OUT_DIR`).
-3. Keep the defaults (`MODE = "cal_val"`, `METHOD = "MABC"`) for the validation workflow, then run the whole script.
-4. Switch to `MODE = "full"` and `WRITE_NC = TRUE` to produce the bias-corrected NetCDF files for 2015–2100.
+1. Download the sample files from Zenodo.
+2. Edit the paths in `USER SETTINGS` (`OBS_FILE`, `MOD_*_FILE`, optional `GCM_*_FILE`, `OUT_DIR`).
+3. Run the whole script with the defaults (`MODE = "cal_val"`, `METHOD = "MABC"`).
+4. For projections, set `MODE = "full"` and `WRITE_NC = TRUE`.
 
 ---
 
-## Key parameters
-
-Defined at the top of `mabc.R`. Defaults match the paper.
+## Main parameters (defaults = paper)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `METHOD` | `"MABC"` | `"MABC"` = CI-MABC. Benchmarks: `"R2D2"`, `"MBCn"`, `"MRec"`. |
-| `USE_MARKOV` | `TRUE` | `TRUE` = condition on (previous state, current state). `FALSE` = ablation (`S3b-noMk` in the paper). |
-| `Q_HW` | `0.90` | Heatwave temperature threshold (quantile of daily `tasmax`). |
-| `RH_MOIST` | `66.0` | Moisture threshold (% rh). |
-| `N_STATES` | `3` | 3 states (non-HW / Moist HW / non-moist HW). Set to `4` to add a pre-HW buffer at `Q_PRE`. |
-| `WARM_MONTHS` | `5:10` | Warm season MJJASO; cool is NDJFMA. Correction is per seasonal block. |
-| `MIN_OBS` | `10` | `N_min` — minimum days per group before a group-wise correction is attempted. |
-| `FALLBACK` | `"raw"` | Below `N_min`: `"raw"` keeps the CI value (used in the paper), `"pooled"` uses the provisional pooled-QDM value. |
-| `N_BINS_MAX` | `5` | Max `tasmax` bins for conditional rh mapping. |
-| `FIX_REF` | `TRUE` | QDM reference is the uncorrected model CAL, grouped by the states of the corrected series. |
+| `METHOD` | `"MABC"` | `"MABC"`, or benchmark `"R2D2"`, `"MBCn"`, `"MRec"`. |
+| `USE_MARKOV` | `TRUE` | `FALSE` = current state only (ablation `S3b-noMk`). |
+| `Q_HW` | `0.90` | HW threshold: quantile of MJJASO daily `tasmax` in CAL, computed per dataset and kept fixed for APP. |
+| `RH_MOIST` | `66` | Moist threshold (% rh). |
+| `N_STATES` | `3` | `4` adds a pre-HW state at `Q_PRE = 0.75`. |
+| `WARM_MONTHS` | `5:10` | Warm season MJJASO; the rest is the cool season. |
+| `MIN_OBS` | `10` | Minimum days per group (`N_min`). |
+| `FALLBACK` | `"raw"` | Group below `N_min` in APP: `"raw"` keeps the CI value, `"pooled"` uses the pooled-QDM value. In CAL such groups always keep the CI value. |
+| `N_BINS_MAX` | `5` | Max `tasmax` bins for the conditional `hurs` mapping. |
+| `FIX_REF` | `TRUE` | QDM reference = uncorrected model CAL, grouped by the states of the corrected CAL. |
 
-Map from code to the equations of the paper:
+Code-to-paper map:
 
 | Code | Paper |
 |---|---|
-| `classify_state()` | the three states $S_t$ (Eq. 1) |
-| `eqm1d()` | empirical quantile mapping, historical |
-| `qdm1d()` | quantile delta mapping, application |
-| `apply_hurs_bins()` | rh mapped conditionally within tasmax bins |
-| `ci_mabc()` STEP 3 | historical correction within each group |
-| `ci_mabc()` STEP 4 | first pass: pooled QDM → provisional states |
-| `ci_mabc()` STEP 5 | application-period correction within each group |
+| `classify_state()` | states $S_t$ (Eq. 1) |
+| `eqm1d()` | empirical quantile mapping, CAL (Eq. 2) |
+| `qdm1d()` | quantile delta mapping, APP (additive for `tasmax`, multiplicative for `hurs`) |
+| `apply_hurs_bins()` | `hurs` mapped within `tasmax` bins |
+| `ci_mabc()` STEP 3 | CAL correction within each group |
+| `ci_mabc()` STEP 4 | pooled QDM → provisional APP states |
+| `ci_mabc()` STEP 5 | APP correction within each group |
 
 ---
 
 ## Output
 
-- **`MODE = "full"` and `WRITE_NC = TRUE`**: two NetCDF files (`tasmax`, `hurs`) covering `CAL_YEARS + APP_YEARS`, same grid and calendar as the model input. Cells that cannot be corrected (constant or non-finite series) are written as `NA` rather than left uncorrected. Files are named `CI-<METHOD>_<var>_<OUT_TAG>.nc` under `OUT_DIR`.
-- **`MODE = "cal_val"`**: nothing is written. Corrected matrices live in `out_t` / `out_h` and feed the evaluation plots.
+`MODE = "full"`, `WRITE_NC = TRUE`: two files in `OUT_DIR`, `CI-<METHOD>_tasmax_<OUT_TAG>.nc` and `CI-<METHOD>_hurs_<OUT_TAG>.nc`, covering CAL + APP on the model grid and calendar.
 
-Group / state diagnostics are printed per cell (demo) and aggregated over the whole grid.
+- Cells where the correction fails (e.g. a constant series) are set to `NA`.
+- Cells with missing values in the inputs are skipped and keep the input values.
 
----
-
-## Study region and models
-
-- **Region**: Lower Mekong lowlands (102–110°E, 8–16°N), covering the Vietnam–Cambodia Mekong Delta and the Tonlé Sap floodplain.
-- **Sample model in this repository**: ACCESS-CM2, historical + SSP585.
-- **Full study**: 17 CMIP6 models (see paper Table 1). Other models are available via ESGF.
+For `METHOD = "MABC"`, group and state diagnostics aggregated over the grid are printed to the console.
 
 ---
 
 ## Citation
 
-If you use this code, please cite the manuscript and the Figshare record:
-
 ```bibtex
-@dataset{nguyen2026cimabc_code,
-  author       = {Nguyen, Ngoc Kim Hong and Dairaku, Koji and Xu, Weixuan},
-  title        = {Code and sample data for ``Multivariate bias correction of
-                  downscaled CMIP6 moist heatwave projections: the Climate
-                  Imprint--Markov-Chain-Aware Bias Correction (CI-MABC)''},
-  month        = oct,
-  year         = 2026,
-  publisher    = {Figshare},
-  version      = {v1},
-  doi          = {10.6084/m9.figshare.34594296},
-  url          = {https://doi.org/10.6084/m9.figshare.34594296}
+@software{nguyen2026cimabc_code,
+  author    = {Nguyen, Ngoc Kim Hong and Dairaku, Koji and Xu, Weixuan Rosa},
+  title     = {Code for ``Multivariate bias correction of downscaled CMIP6
+               moist heatwave projections: the Climate Imprint--Markov-Chain-Aware
+               Bias Correction (CI-MABC)''},
+  month     = oct,
+  year      = 2026,
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.23408224},
+  url       = {https://doi.org/10.5281/zenodo.23408224}
 }
 ```
 
----
-
 ## License
 
-Code and sample data are released under **CC BY 4.0** (see Figshare record).
-
----
+CC BY 4.0.
 
 ## Contact
 
-- Corresponding author: **Nguyen Ngoc Kim Hong** ([@HongNguyenNK](https://github.com/HongNguyenNK)) hongnguyen.ngock2@gmail.com
+Nguyen Ngoc Kim Hong ([@HongNguyenNK](https://github.com/HongNguyenNK)), hongnguyen.ngock2@gmail.com
