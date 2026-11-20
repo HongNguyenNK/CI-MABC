@@ -4,18 +4,23 @@
 #    Nguyen N.K.H., Dairaku K., Xu W.R. - "Multivariate bias correction of downscaled CMIP6
 #    moist heatwave projections: the Climate Imprint-Markov-Chain-Aware Bias Correction
 #    (CI-MABC)", Weather and Climate Extremes.
-#
+#    code and sample data: https://doi.org/10.5281/zenodo.23408224
+#    contact: hongnguyen.ngock2@gmail.com
+#  NOTE
+#    Research code written by the author; not a professionally developed package.
+
 #  WHAT THIS SCRIPT DOES
 #    Bias-corrects a pair of daily variables - tasmax (daily maximum temperature, degC) and
 #    hurs (daily mean relative humidity, %) - of ONE downscaled climate model against ONE
 #    gridded observational reference, independently at every grid cell.
 #    The correction is *conditioned on the transition between thermodynamic states*: each day
-#    is labelled by the state of the previous day and the state of the current day, and a
-#    bivariate quantile mapping is estimated and applied separately within each
-#    (season x previous state x current state) group.
+#    is labelled by the state of the previous day and the state of the current day, and the
+#    correction is estimated and applied separately within each
+#    (season x previous state x current state) group: tasmax by quantile mapping, hurs by
+#    quantile mapping within tasmax bins.
 #    The script also contains the three multivariate benchmarks used in the paper
-#    (R2D2, MBCn, MRec) run under exactly the same stratification, so that the comparison in
-#    the paper can be reproduced with a single code path.
+#    (R2D2, MBCn, MRec). They use the same CAL/APP split and are applied per season block
+#    (MJJASO / NDJFMA), without the state-pair grouping.
 #
 #  TWO RUN MODES (set MODE in USER SETTINGS)
 #    MODE = "cal_val" -> split-sample validation: CAL = 1981-1998 estimates the correction,
@@ -24,9 +29,9 @@
 #                        the EVALUATION PLOTS block at the end of the script compares, from
 #                        left to right, GCM (raw, native coarse grid, drawn as-is), OBS, CI
 #                        (input) and CI-MABC (output) on the VAL window, for the spatial
-#                        maps and the pooled PDFs. The Q-Q and cor(tasmax,hurs) maps keep
-#                        the OBS/CI/CI-MABC trio only; for the cor map, GCM has its OWN
-#                        separate plot computed on its OWN native grid (no resampling).
+#                        maps and the pooled PDFs. The Q-Q plot shows CI and CI-MABC against
+#                        OBS only; the cor(tasmax,hurs) maps add GCM as a first panel on its
+#                        own native grid (no resampling).
 #    MODE = "full"    -> production run: CAL = 1981-2014 estimates the correction and
 #                        APP = 2015-2100 is corrected for projections. OBS do NOT exist in
 #                        APP; the EVALUATION PLOTS block is skipped. NetCDF files are
@@ -44,21 +49,29 @@
 #                   model fields *after* the Climate Imprint spatial downscaling (the "CI"
 #                   prior of the paper). Same grid as OBS, used as input to CI-MABC.
 #    GCM_TAS_FILE / GCM_HURS_FILE   (plot-only, optional, MODE = "cal_val")
-#                   raw GCM fields on their NATIVE coarse grid. Drawn as-is; no resampling.
+#                   raw GCM fields on their NATIVE coarse grid, cropped to the OBS extent
+#                   (whole GCM cells kept, no resampling).
 #                   If paths do not exist, the GCM panel/curve is dropped and the rest runs.
 #
 #  OUTPUT
 #    MODE = "full" & WRITE_NC = TRUE :
 #      Two NetCDF files (tasmax, hurs) covering CAL_YEARS + APP_YEARS, same grid and calendar
-#      as the model input. Grid cells that cannot be corrected (constant or non-finite series)
-#      are written as NA rather than left uncorrected.
+#      as the model input. Cells where the correction fails (e.g. constant series) are
+#      written as NA; cells with missing values in the inputs are skipped and keep the input.
+#      All cells are corrected and written; MASK_LAND only affects the maps.
 #    MODE = "cal_val" :
 #      nothing is written; the corrected matrices live in out_t / out_h and feed the plots.
+#    Grid-wide diagnostics are kept in diag_all (printed only if PRINT_DIAG = TRUE).
 #
 #  MAP FROM CODE TO THE EQUATIONS OF THE PAPER
-#    classify_state()               - the three states S_t
-#    eqm1d()                        - empirical quantile mapping, historical period
-#    qdm1d()                        - quantile delta mapping, application period
+#    classify_state()               - the three states S_t (Eq. 1); Q90 is computed over the
+#                                     warm-season (MJJASO) days of the calibration period of
+#                                     each dataset and held fixed for the application period
+#    eqm1d()                        - empirical quantile mapping, historical period (Eq. 2)
+#    qdm1d()                        - quantile delta mapping (Cannon et al., 2015), application
+#                                     period; tau = non-exceedance probability of each value
+#                                     within the application sample itself (whole APP block,
+#                                     no moving window)
 #    apply_hurs_bins()              - rh mapped conditionally within tasmax bins (the step
 #                                     that preserves the tasmax-rh dependence inside a state)
 #    ci_mabc() STEP 3               - historical correction within each group
@@ -68,8 +81,10 @@
 #
 #  REQUIREMENTS
 #    packages: terra, parallel (base). Only for the benchmarks: MBC, FNN, SBCK.
-#    Memory: the grid is processed in chunks of CHUNK_SIZE cells, so peak memory is set by
-#    the length of the daily series, not by the size of the grid.
+#    Only for MASK_LAND = TRUE: rnaturalearth, rnaturalearthdata (land polygons, 1:50m).
+#    Memory: all input series are read into memory, so RAM grows with grid size x number of
+#    days. CHUNK_SIZE only sets how many cells are sent to the workers at a time.
+#
 # =============================================================================================
 
 library(terra)
@@ -109,10 +124,10 @@ if (MODE == "cal_val") {
 } else stop("MODE must be \"cal_val\" or \"full\"")
 
 ## ---- state definition (Eq. 1 of the paper) -----------------------------------------------
-Q_HW       <- 0.90          # heatwave temperature threshold, as a quantile of daily tasmax
+Q_HW       <- 0.90          # heatwave temperature threshold, quantile of warm-season (MJJASO) daily tasmax of CAL
 RH_MOIST   <- 66.0          # moisture threshold in % of relative humidity
 N_STATES   <- 3L            # 3 states (non-HW / Moist HW / non-moist HW). 4 adds a pre-HW buffer.
-Q_PRE      <- 0.75          # pre-HW buffer quantile, only used when N_STATES = 4
+Q_PRE      <- 0.75          # pre-HW buffer quantile (warm-season CAL), only used when N_STATES = 4
 WARM_MONTHS <- 5:10         # warm season MJJASO; cool is NDJFMA. Correction is per seasonal block.
 
 ## ---- sample-size rules -------------------------------------------------------------------
@@ -129,7 +144,7 @@ FIX_REF    <- TRUE          # TRUE = QDM reference is the UNcorrected model CAL,
 R2D2_REF   <- 1L                   # R2D2 conditioning variable; 1 = tasmax
 QDM_RATIO  <- c(FALSE, FALSE)      # additive QDM for both variables in the benchmarks
 QDM_TRACE  <- 0.05
-MBCN_ITER  <- 20L
+MBCN_ITER  <- 20L              
 SEED       <- 12345L
 
 ## ---- performance -------------------------------------------------------------------------
@@ -137,6 +152,12 @@ RUN_SINGLE_CELL_DEMO <- FALSE
 DEMO_CELL  <- NULL
 CHUNK_SIZE <- 500L
 N_CORES    <- max(1L, min(8L, detectCores() - 2L))
+
+## ---- land mask / console / plots ---------------------------------------------------------
+MASK_LAND   <- TRUE         # TRUE = maps show land cells only (Natural Earth 1:50m); correction covers all cells
+LAND_FRAC   <- 0.5          # a cell counts as land if at least this fraction of it is covered by land
+PRINT_DIAG  <- FALSE        # TRUE = print the grid-wide group/state diagnostics (always kept in diag_all)
+PLOT_WINDOW <- FALSE        # FALSE = draw in the current device (RStudio Plots pane); TRUE = new window per figure
 
 MOIST <- if (N_STATES == 4L) 2L else 1L   # index of the Moist HW state
 
@@ -157,30 +178,34 @@ eqm1d <- function(mod, obs_ref, mod_ref) {
   quantile(obs_ref, probs = tau, type = 7, na.rm = TRUE)
 }
 
-# Quantile delta mapping (application period).
+# Quantile delta mapping (application period), Cannon et al. (2015).
+# tau is the non-exceedance probability of each value WITHIN the application sample passed in
+# (the whole APP block: 2015-2100 in "full", 1999-2014 in "cal_val"; no moving window).
+# The observed quantile at tau receives the model-simulated change at that quantile:
+# additively for tasmax, multiplicatively for rh (clipped to [0, 100]).
 qdm1d <- function(fut, obs_hist, mod_hist, additive = TRUE) {
-  n_h <- length(mod_hist)
-  if (n_h < 5 || sd(mod_hist, na.rm = TRUE) == 0)              return(fut)
+  n_f <- length(fut); n_h <- length(mod_hist)
+  if (n_f < 5 || n_h < 5 || sd(mod_hist, na.rm = TRUE) == 0)    return(fut)
   if (length(obs_hist) < 5 || sd(obs_hist, na.rm = TRUE) == 0) return(fut)
-  ms  <- sort(mod_hist); prb <- (seq_len(n_h) - 0.5) / n_h
-  idx <- pmax(1L, pmin(findInterval(fut, ms, rightmost.closed = TRUE), n_h - 1L))
-  lo  <- ms[idx]; hi <- ms[idx + 1L]
-  tau <- pmin(pmax(prb[idx] + ifelse(hi > lo, (fut - lo) / (hi - lo), 0) *
-                     (prb[idx + 1L] - prb[idx]), 1e-6), 1 - 1e-6)
-  q_mh <- quantile(mod_hist, probs = tau, type = 7, na.rm = TRUE)
-  q_ob <- quantile(obs_hist, probs = tau, type = 7, na.rm = TRUE)
+  tau  <- pmin(pmax((rank(fut, ties.method = "average") - 0.5) / n_f, 1e-6), 1 - 1e-6)
+  q_mh <- quantile(mod_hist, probs = tau, type = 7, na.rm = TRUE, names = FALSE)
+  q_ob <- quantile(obs_hist, probs = tau, type = 7, na.rm = TRUE, names = FALSE)
   if (additive) q_ob + (fut - q_mh)
   else pmin(pmax(q_ob * pmin(pmax(ifelse(q_mh > 0, fut / q_mh, 1), 0.1), 10), 0), 100)
 }
 
 # =============================================================================================
 #  STATE CLASSIFICATION  (Eq. 1)
+#  Q90 (and Q_PRE) = quantile of ref_tas over its WARM-SEASON days only (ref_sea == 1).
+#  ref_tas is always a calibration-period series, so the threshold is held fixed when the
+#  states of the application period are classified.
 # =============================================================================================
-classify_state <- function(tas, hurs, ref_tas) {
-  q_hw <- quantile(ref_tas, Q_HW, na.rm = TRUE)
+classify_state <- function(tas, hurs, ref_tas, ref_sea) {
+  r    <- ref_tas[ref_sea == 1L]
+  q_hw <- quantile(r, Q_HW, na.rm = TRUE)
   s <- integer(length(tas))
   if (N_STATES == 4L) {
-    q_pre <- quantile(ref_tas, Q_PRE, na.rm = TRUE)
+    q_pre <- quantile(r, Q_PRE, na.rm = TRUE)
     s[tas >  q_pre & tas <= q_hw]      <- 1L
     s[tas >  q_hw  & hurs >= RH_MOIST] <- 2L
     s[tas >  q_hw  & hurs <  RH_MOIST] <- 3L
@@ -225,13 +250,13 @@ ci_mabc <- function(o.c, m.c, m.p, season_obs, season_hist, season_fut) {
   
   dn <- c("c_grp_fit", "c_grp_skip", "v_grp_fit", "v_grp_skip",
           paste0("c_fit", ST), paste0("c_skip", ST), paste0("v_fit", ST), paste0("v_skip", ST),
-          "c_n", "c_same", "v_n", "v_diff", "v_p1", "v_f1", "v_p1f1")
+          "c_n", "c_chg", "v_n", "v_chg", "v_diff", "v_p1", "v_f1", "v_p1f1")
   dg  <- setNames(numeric(length(dn)), dn)
   add <- function(k, x) dg[k] <<- dg[k] + x
   
-  # STEP 1-2: label days, index observed days by (season, state pair)
-  so  <- classify_state(obs_t, obs_h, obs_t)
-  smh <- classify_state(mh_t,  mh_h,  mh_t)
+  # STEP 1-2: label days (each dataset's own warm-season CAL Q90), index observed days by (season, state pair)
+  so  <- classify_state(obs_t, obs_h, obs_t, season_obs)
+  smh <- classify_state(mh_t,  mh_h,  mh_t,  season_hist)
   po  <- prev(so); pmh <- prev(smh)
   cht <- mh_t; chh <- mh_h; cft <- mf_t; cfh <- mf_h
   
@@ -240,7 +265,7 @@ ci_mabc <- function(o.c, m.c, m.p, season_obs, season_hist, season_fut) {
     lapply(ST, function(ps) lapply(ST, function(cs) so2[po[so2] == ps & so[so2] == cs]))
   })
   
-  # STEP 3: correct CAL inside each group
+  # STEP 3: correct CAL inside each group (EQM)
   for (seas in 0:1) {
     smh2 <- which(season_hist == seas)
     for (ps in ST) for (cs in ST) {
@@ -257,14 +282,15 @@ ci_mabc <- function(o.c, m.c, m.p, season_obs, season_hist, season_fut) {
     }
   }
   
-  sc <- classify_state(cht, chh, cht); pc <- prev(sc)
+  # states of the corrected CAL series (its own warm-season Q90); this Q90 also classifies APP
+  sc <- classify_state(cht, chh, cht, season_hist); pc <- prev(sc)
   rt_all <- if (FIX_REF) mh_t else cht
   rh_all <- if (FIX_REF) mh_h else chh
   
-  # STEP 4: pooled QDM, provisional states for APP
+  # STEP 4: pooled QDM over the whole APP block, provisional states for APP
   rft <- qdm1d(mf_t, obs_t, rt_all, additive = TRUE)
   rfh <- qdm1d(mf_h, obs_h, rh_all, additive = FALSE)
-  sf  <- classify_state(rft, rfh, cht); pf <- prev(sf)
+  sf  <- classify_state(rft, rfh, cht, season_hist); pf <- prev(sf)
   if (FALLBACK == "pooled") { cft <- rft; cfh <- rfh }
   
   fm <- lapply(0:1, function(seas) {
@@ -292,13 +318,15 @@ ci_mabc <- function(o.c, m.c, m.p, season_obs, season_hist, season_fut) {
     cfh <- apply_hurs_bins(ot, oh, ft, fh, rt, rh, imf, cfh, use_qdm = TRUE)
   }
   
-  # diagnostics
-  s_post <- classify_state(cht, chh, obs_t)
-  add("c_n", length(smh)); add("c_same", sum(s_post == smh))
-  s_fin <- classify_state(cft, cfh, cht)
-  add("v_n", nf); add("v_diff", sum(s_fin != sf))
-  add("v_p1", sum(sf == MOIST)); add("v_f1", sum(s_fin == MOIST))
-  add("v_p1f1", sum(sf == MOIST & s_fin == MOIST))
+  # diagnostics, MJJASO days only; each series classified with its own warm-season CAL Q90
+  wc <- season_hist == 1L; wf <- season_fut == 1L
+  s_in  <- classify_state(mf_t, mf_h, mh_t, season_hist)     # APP input (CI) states
+  s_fin <- classify_state(cft,  cfh,  cht,  season_hist)     # APP final states
+  add("c_n", sum(wc)); add("c_chg", sum(((sc == MOIST) != (smh == MOIST))[wc]))
+  add("v_n", sum(wf)); add("v_chg", sum(((s_fin == MOIST) != (s_in == MOIST))[wf]))
+  add("v_diff", sum((s_fin != sf)[wf]))
+  add("v_p1", sum((sf == MOIST)[wf])); add("v_f1", sum((s_fin == MOIST)[wf]))
+  add("v_p1f1", sum((sf == MOIST & s_fin == MOIST)[wf]))
   
   list(mhat.c = cbind(cht, chh), mhat.p = cbind(cft, cfh), diag = dg)
 }
@@ -315,7 +343,8 @@ diag_summary <- function(d) {
     app_days_uncorrected_pct   = pc(vs, vs + vf),
     app_MoistHW_uncorrected_pct = pc(d[[paste0("v_skip", MOIST)]],
                                      d[[paste0("v_skip", MOIST)]] + d[[paste0("v_fit", MOIST)]]),
-    hist_days_keeping_state_pct = pc(d[["c_same"]], d[["c_n"]]),
+    hist_MJJASO_days_changing_MoistHW_pct  = pc(d[["c_chg"]], d[["c_n"]]),
+    app_MJJASO_days_changing_MoistHW_pct   = pc(d[["v_chg"]], d[["v_n"]]),
     app_final_differs_from_provisional_pct = pc(d[["v_diff"]], d[["v_n"]]),
     app_provisional_MoistHW_retained_pct   = pc(d[["v_p1f1"]], d[["v_p1"]]))
 }
@@ -425,19 +454,32 @@ if (ncell(mod_tas_r) != nrow(obs_tas_v))
   stop("model grid differs from the observation grid: ", ncell(mod_tas_r), " vs ", nrow(obs_tas_v))
 
 mod_tas_v <- values(mod_tas_r); mod_hurs_v <- values(mod_hurs_r)
+
+## ---- land mask for the MAPS only (all cells are corrected) --------------------------------
+# grids are assumed lon/lat (degrees); no reprojection, so PROJ is not needed
+land_frac <- function(r) {
+  tp <- rast(ext(r), nrows = nrow(r), ncols = ncol(r), crs = "")
+  v  <- land_v; if (xmin(tp) > 180) v <- shift(v, dx = 360)   # 0-360 longitudes
+  v  <- crop(v, ext(tp) + 1)
+  pmin(as.vector(values(rasterize(v, tp, cover = TRUE, background = 0))), 1)
+}
+sea <- rep(FALSE, ncell(mod_tas_r))
+if (MASK_LAND) {
+  land_v <- vect(rnaturalearth::ne_countries(scale = 50, returnclass = "sf")); crs(land_v) <- ""
+  sea <- land_frac(mod_tas_r) < LAND_FRAC
+  if (!any(sea)) warning("land mask found no sea cell - check that the grid is lon/lat")
+  cat(sprintf("land mask (maps only): %d land / %d sea cells\n", sum(!sea), sum(sea)))
+}
 cat(sprintf("MODE = %s | %s | CAL %d-%d (%d obs days) | APP %d-%d (%d days) | %d cells\n",
             MODE, METHOD, min(CAL_YEARS), max(CAL_YEARS), length(k_obs),
             min(APP_YEARS), max(APP_YEARS), sum(yr_mod %in% APP_YEARS), ncell(mod_tas_r)))
 
-## ---- GCM, plot-only, kept on its NATIVE coarse grid --------------------------------------
-# Lazy read: if files are missing or anything fails, HAS_GCM_VAL = FALSE and the GCM is
-# simply dropped from the plot blocks that use it. GCM is NEVER fed into the correction and
-# is NEVER resampled: spatial maps show its own coarse pixels, PDFs pool its own cells, and
-# the cor(tasmax,hurs) map is computed cell-by-cell on its own native grid.
+## ---- GCM, plot-only, NATIVE coarse grid cropped to the OBS extent (no resampling) --------
 HAS_GCM_VAL <- FALSE
 if (HAS_OBS_VAL && file.exists(GCM_TAS_FILE) && file.exists(GCM_HURS_FILE)) {
   gcm_ok <- tryCatch({
-    g_t_all <- rast(GCM_TAS_FILE); g_h_all <- rast(GCM_HURS_FILE)
+    g_t_all <- crop(rast(GCM_TAS_FILE),  ext(mod_tas_r), snap = "out")
+    g_h_all <- crop(rast(GCM_HURS_FILE), ext(mod_tas_r), snap = "out")
     kg <- which(as.integer(format(as.Date(time(g_t_all)), "%Y")) %in% APP_YEARS)
     stopifnot(length(kg) > 0L)
     gcm_tas_r   <<- g_t_all[[kg]]            # SpatRaster on GCM native grid
@@ -448,6 +490,8 @@ if (HAS_OBS_VAL && file.exists(GCM_TAS_FILE) && file.exists(GCM_HURS_FILE)) {
   }, error = function(e) { message("GCM read failed: ", conditionMessage(e)); FALSE })
   HAS_GCM_VAL <- isTRUE(gcm_ok)
 }
+gsea <- if (HAS_GCM_VAL) rep(FALSE, ncell(gcm_tas_r)) else logical(0)
+if (MASK_LAND && HAS_GCM_VAL) gsea <- land_frac(gcm_tas_r) < LAND_FRAC
 cat(sprintf("GCM plot overlay: %s%s\n",
             if (HAS_GCM_VAL) "ON (native coarse grid, no resampling)" else "OFF",
             if (HAS_GCM_VAL) sprintf(" | %d GCM cells", nrow(gcm_tas_v)) else ""))
@@ -466,7 +510,7 @@ if (RUN_SINGLE_CELL_DEMO) {
   fit <- ci_mabc(cbind(ot, oh), cbind(mt[ic], mh[ic]), cbind(mt[ip], mh[ip]),
                  sea_obs, sea_mod[ic], sea_mod[ip])
   seq_stats <- function(tas, hurs, ref, seas) {
-    s <- classify_state(tas, hurs, ref)[seas == 1L] == MOIST
+    s <- classify_state(tas, hurs, ref, seas)[seas == 1L] == MOIST
     a <- s[-length(s)]; b <- s[-1]
     runs <- rle(s); L <- runs$lengths[runs$values]
     c(p01 = mean(b[!a]), p11 = mean(b[a]), p10 = 1 - mean(b[a]),
@@ -531,8 +575,9 @@ if (!RUN_SINGLE_CELL_DEMO) {
   }
   stopCluster(cl)
   if (n_ok == 0L) stop("no grid cell could be corrected - nothing written")
-  if (!is.null(dg_tot)) { cat("\n-- group / state diagnostics, all cells (%) --\n")
-    print(round(diag_summary(dg_tot), 2)) }
+  diag_all <- if (!is.null(dg_tot)) round(diag_summary(dg_tot), 2) else NULL
+  if (PRINT_DIAG && !is.null(diag_all)) {
+    cat("\n-- group / state diagnostics, all cells (%) --\n"); print(diag_all) }
   
   if (WRITE_NC && MODE == "full") {
     dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
@@ -551,17 +596,14 @@ if (!RUN_SINGLE_CELL_DEMO) {
 
 # =============================================================================================
 #  EVALUATION PLOTS   (MODE = "cal_val" only; OBS do not cover APP in "full")
-#  GCM is drawn on its OWN NATIVE coarse grid (no resampling). Only used in:
-#    - spatial maps (one extra left column with GCM mean & GCM p90 on native pixels)
-#    - pooled PDFs  (one extra curve from GCM's native cells)
-#    - cor(tasmax, hurs) map: GCM has its own panel computed on its OWN native grid
-#  Bulletproof: each block opens its own device, terra manages layout, every call wrapped
-#  in try() so one bad panel never stops a block.
 # =============================================================================================
 if (!RUN_SINGLE_CELL_DEMO && HAS_OBS_VAL) {
   iv_mod <- which(yr_mod %in% APP_YEARS)
-  mk_r <- function(v) { r <- mod_tas_r[[1]]; values(r) <- v; r }      # OBS/CI/CI-MABC grid
-  mk_r_gcm <- function(v) { r <- gcm_tas_r[[1]]; values(r) <- v; r }  # GCM native grid
+  # maps: sea cells blanked here only; PDFs and Q-Q use all cells inside the OBS extent
+  mk_r <- function(v) { v[sea] <- NA; r <- rast(mod_tas_r[[1]]); values(r) <- v; r }      # OBS/CI/CI-MABC grid
+  mk_r_gcm <- function(v) { v[gsea] <- NA; r <- rast(gcm_tas_r[[1]]); values(r) <- v; r } # GCM native grid
+  map_ext <- ext(mod_tas_r)                                                                 # same window for all maps
+  coast <- if (MASK_LAND) crop(land_v, ext(mod_tas_r) + 3) else NULL                   # coastline overlay
   rmean <- function(m) rowMeans(m, na.rm = TRUE)
   rp90  <- function(m) apply(m, 1, quantile, probs = 0.9, na.rm = TRUE)
   sub_vec <- function(x, n = 2e5) { x <- x[is.finite(x)]; if (length(x) > n) sample(x, n) else x }
@@ -572,17 +614,18 @@ if (!RUN_SINGLE_CELL_DEMO && HAS_OBS_VAL) {
   col_src <- c(GCM = "#7F7F7F", OBS = "grey20", CI = "#D7191C", `CI-MABC` = "#2C7BB6")
   
   open_dev <- function(w, h) {
+    if (!PLOT_WINDOW) return(invisible(FALSE))
     ok <- tryCatch({ dev.new(width = w, height = h, noRStudioGD = TRUE); TRUE },
                    error = function(e) FALSE, warning = function(w) FALSE)
     invisible(ok)
   }
   draw_map <- function(r, main, pal, zlim) {
-    try(terra::plot(r, main = main, col = pal, range = zlim,
+    try(terra::plot(r, main = main, col = pal, range = zlim, mar = c(2, 2, 2, 4), ext = map_ext,
                     cex.main = 0.9, font.main = 1), silent = TRUE)
+    if (!is.null(coast)) try(lines(coast, col = "grey30", lwd = 0.6), silent = TRUE)
   }
   
-  ## (1-2) spatial maps per variable: GCM? / OBS / CI / CI-MABC / CI-MABC - OBS
-  ##       GCM panels are the GCM's own native coarse pixels (no resampling).
+  ## (1-2) spatial maps per variable: [GCM] / OBS / CI / CI-MABC / bias (CI - OBS, CI-MABC - OBS)
   spatial_block <- function(vn, pal, unit) {
     CI <- if (vn == "tasmax") mod_tas_v   else mod_hurs_v
     MB <- if (vn == "tasmax") out_t       else out_h
@@ -594,11 +637,8 @@ if (!RUN_SINGLE_CELL_DEMO && HAS_OBS_VAL) {
       GC <- if (vn == "tasmax") gcm_tas_v else gcm_hurs_v
       rG_m <- mk_r_gcm(rmean(GC)); rG_q <- mk_r_gcm(rp90(GC))
     }
-    # colour scale: shared between OBS/CI/CI-MABC; include GCM when available so panels are comparable
-    zm <- range(c(values(c(rO_m, rC_m, rM_m)),
-                  if (HAS_GCM_VAL) values(rG_m)), na.rm = TRUE)
-    zq <- range(c(values(c(rO_q, rC_q, rM_q)),
-                  if (HAS_GCM_VAL) values(rG_q)), na.rm = TRUE)
+    zm <- range(c(values(c(rO_m, rC_m, rM_m)), if (HAS_GCM_VAL) values(rG_m)), na.rm = TRUE)
+    zq <- range(c(values(c(rO_q, rC_q, rM_q)), if (HAS_GCM_VAL) values(rG_q)), na.rm = TRUE)
     db <- max(abs(range(values(c(rC_m - rO_m, rM_m - rO_m)), na.rm = TRUE))); zd <- c(-db, db)
     ncol <- if (HAS_GCM_VAL) 5 else 4
     open_dev(if (HAS_GCM_VAL) 20 else 18, 9)
@@ -625,9 +665,7 @@ if (!RUN_SINGLE_CELL_DEMO && HAS_OBS_VAL) {
     CI <- if (vn == "tasmax") mod_tas_v   else mod_hurs_v
     MB <- if (vn == "tasmax") out_t       else out_h
     OB <- if (vn == "tasmax") obs_tas_val else obs_hurs_val
-    o  <- sub_vec(as.vector(OB))
-    c1 <- sub_vec(as.vector(CI[, iv_mod]))
-    m1 <- sub_vec(as.vector(MB[, iv_mod]))
+    o  <- sub_vec(as.vector(OB)); c1 <- sub_vec(as.vector(CI[, iv_mod])); m1 <- sub_vec(as.vector(MB[, iv_mod]))
     g1 <- if (HAS_GCM_VAL) sub_vec(as.vector(if (vn == "tasmax") gcm_tas_v else gcm_hurs_v)) else NULL
     dO <- density(o); dC <- density(c1); dM <- density(m1)
     dG <- if (!is.null(g1)) density(g1) else NULL
@@ -675,9 +713,7 @@ if (!RUN_SINGLE_CELL_DEMO && HAS_OBS_VAL) {
   qq_block("tasmax", "degC"); qq_block("hurs", "%")
   try(par(op), silent = TRUE)
   
-  ## (5) tasmax-hurs correlation maps over the VAL window
-  ##     GCM panel is computed cell-by-cell on its OWN native grid (GCM tasmax vs GCM hurs
-  ##     at the same GCM cell), then drawn on that GCM grid. No resampling anywhere.
+  ## (5) tasmax-hurs correlation maps over the VAL window (GCM on its own native grid)
   cor_vec <- function(mat_t, mat_h) {
     n <- nrow(mat_t); out <- rep(NA_real_, n)
     for (i in seq_len(n)) {
